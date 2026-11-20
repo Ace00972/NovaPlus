@@ -1370,19 +1370,67 @@ function setupDropZone(zoneId, type) {
 
 // ===================== METADATA OMDB SYNC MODULE =====================
 
-// Strips resolution tags, codec info, year suffixes, and file extension
-// so OMDB can actually match filenames like "Inception.2010.1080p.BluRay.x264.mkv"
-function cleanMovieName(filename) {
-    let name = filename.replace(/\.[^.]+$/, ''); // remove extension
-    name = name
-        .replace(/[\._\s]*(19|20)\d{2}[\._\s].*/i, '')
-        .replace(/[\._\s]*(4k|2160p|1080p|720p|480p|bluray|bdrip|brrip|webrip|web-dl|dvdrip|hdtv|xvid|x264|x265|hevc|aac|ac3|dts|hdrip|proper|repack|extended|theatrical).*/i, '')
-        .replace(/[._]/g, ' ')
+// Splits a filename into a clean title and an optional year.
+// "Inception.2010.1080p.BluRay.x264.mkv" -> { title: "Inception", year: "2010" }
+// "Dune.mkv"                             -> { title: "Dune",      year: null }
+// "2012.1080p.mkv"                       -> { title: "2012",      year: null }
+function parseMovieName(filename) {
+    let name = filename.replace(/\.(mkv|mp4|webm|ogg|avi|mov|m4v)$/i, '');
+    name = name.replace(/[._]/g, ' ');
+
+    // Year: last 19xx/20xx that isn't at the very start,
+    // so titles that ARE a year ("2012", "1917") survive.
+    let year = null;
+    let cut  = name.length;
+    const yearMatches = [...name.matchAll(/(?:^|[\s(\[])((?:19|20)\d{2})(?=$|[\s)\]])/g)];
+    for (const m of yearMatches) {
+        if (m.index > 0) { year = m[1]; cut = m.index; }
+    }
+
+    // Junk tags: cut at whichever comes first (year or tag)
+    const junk = /\b(4k|2160p|1080p|720p|480p|blu ?ray|bdrip|brrip|webrip|web-?dl|dvdrip|hdtv|xvid|x26[45]|h26[45]|hevc|aac|ac3|dts|hdrip|proper|repack|extended|theatrical|unrated|remastered|yify|yts|rarbg)\b/i;
+    const j = name.search(junk);
+    if (j > 0 && j < cut) cut = j;
+
+    const title = name.slice(0, cut)
+        .replace(/[\[\(].*?[\]\)]/g, '')   // drop [brackets] and (parens)
+        .replace(/\s+/g, ' ')
         .trim();
-    return name || filename;
+
+    return { title: title || name.trim(), year };
+}
+
+// Finds the best OMDB match for a title (+ optional year).
+// Returns the full OMDB record, or null if nothing matched.
+async function lookupOmdb(title, year, apiKey) {
+    const base = `https://www.omdbapi.com/?apikey=${apiKey}`;
+    const get  = async q => (await fetch(`${base}&${q}`)).json();
+    const enc  = encodeURIComponent(title);
+    const norm = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+    // 1. Exact title lookup (adds the year only if the filename had one)
+    const first = await get(`t=${enc}${year ? `&y=${year}` : ''}&type=movie`);
+    if (first.Response === 'True') return first;
+
+    // 2. Search (with year, then without) and pick the best title match
+    const searches = [year && `s=${enc}&y=${year}&type=movie`, `s=${enc}&type=movie`].filter(Boolean);
+    for (const q of searches) {
+        const d = await get(q);
+        if (d.Response === 'True' && d.Search && d.Search.length) {
+            const exact = d.Search.find(r => norm(r.Title) === norm(title));
+            // fetch full details by imdbID, which is always exact
+            return get(`i=${(exact || d.Search[0]).imdbID}`);
+        }
+    }
+    return null;
 }
 
 async function fetchOmdbMetadata(apiKey, progressFill, progressLabel, progressWrap, btnRefresh, omdbStatus) {
+    // The click handler looks up 'omdb-progress-wrap', which doesn't exist in
+    // index.html (the real id is 'omdb-progress'), so resolve it here.
+    progressWrap = progressWrap || document.getElementById('omdb-progress');
+    if (progressWrap) progressWrap.classList.remove('hidden');
+
     const videos = state.allMedia.videos;
     if (videos.length === 0) {
         if (progressWrap) progressWrap.classList.add('hidden');
@@ -1397,23 +1445,10 @@ async function fetchOmdbMetadata(apiKey, progressFill, progressLabel, progressWr
 
     for (const video of videos) {
         try {
-            const cleanName = cleanMovieName(video.name);
+            const { title, year } = parseMovieName(video.name);
+            const data = await lookupOmdb(title, year, apiKey);
 
-            let res  = await fetch(`https://www.omdbapi.com/?t=${encodeURIComponent(cleanName)}&apikey=${apiKey}&type=movie`);
-            let data = await res.json();
-
-            // Fallback: search by keyword if exact title fails
-            if (data.Response === 'False') {
-                res  = await fetch(`https://www.omdbapi.com/?s=${encodeURIComponent(cleanName)}&apikey=${apiKey}&type=movie`);
-                data = await res.json();
-                if (data.Response === 'True' && data.Search && data.Search.length > 0) {
-                    const imdbId = data.Search[0].imdbID;
-                    res  = await fetch(`https://www.omdbapi.com/?i=${imdbId}&apikey=${apiKey}`);
-                    data = await res.json();
-                }
-            }
-
-            if (data.Response === 'True') {
+            if (data) {
                 video.poster = data.Poster !== 'N/A' ? data.Poster : null;
                 video.year   = data.Year       || '';
                 video.genre  = data.Genre      || '';
@@ -1421,7 +1456,7 @@ async function fetchOmdbMetadata(apiKey, progressFill, progressLabel, progressWr
                 video.plot   = data.Plot       || '';
                 fetched++;
             } else { failed++; }
-        } catch(e) { failed++; }
+        } catch (e) { failed++; }
 
         done++;
         if (progressFill)  progressFill.style.width = Math.round((done / videos.length) * 100) + '%';

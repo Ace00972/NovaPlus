@@ -172,6 +172,7 @@ function createWindow() {
         minWidth: 900, minHeight: 600,
         frame: false, transparent: true,
         backgroundColor: '#00000000',
+        icon: path.join(__dirname, 'build', 'appx', 'icon.ico'),
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             nodeIntegration: false,

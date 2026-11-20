@@ -1,6 +1,6 @@
 {
   "name": "novaplus",
-  "version": "2.1.13",
+  "version": "2.1.14",
   "description": "A premium glassmorphic local media player built with Electron",
   "main": "main.js",
   "scripts": {
@@ -54,10 +54,12 @@
       "target": [
         {
           "target": "appx",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
-      "icon": "build/appx/icon.ico",
+      "icon": "appx/icon.ico",
       "artifactName": "NovaPlus-Setup-${version}.appx"
     },
     "appx": {
@@ -67,8 +69,13 @@
       "identityName": "AceGen.NovaPlus",
       "publisher": "CN=DA1774DD-655C-4F47-A5A0-87F666A4BBBB",
       "publisherDisplayName": "Ace_Gen",
-      "languages": ["en-US"],
+      "languages": [
+        "en-US"
+      ],
       "showNameOnTiles": true
     }
+  },
+  "allowScripts": {
+    "electron@28.3.3": true
   }
 }

@@ -453,6 +453,137 @@ function updatePipTrack() {
     });
 }
 
+// ===================== FRANCHISE GROUPING =====================
+// Puts sequels/series together and in order: "Home Alone", "Home Alone 2 ...",
+// "Home Alone 3" end up side by side under one "Home Alone" heading.
+// Purely title-based (no extra API calls), so it works offline.
+const ROMAN_PARTS = { ii: 2, iii: 3, iv: 4, vi: 6, vii: 7, viii: 8, ix: 9 }; // v/x skipped: "Godzilla x Kong"
+const SINGLE_WORD_SKIP = new Set(['american', 'national', 'children', 'universal', 'brothers', 'business', 'beautiful', 'christmas']);
+
+// Series whose titles share no words, so they can't be detected automatically.
+// Listed in release order (that order is used for sorting inside the group).
+// To add your own, copy an entry: { label: 'Name', titles: ['First movie', 'Second movie', ...] }
+const CUSTOM_FRANCHISES = [
+    { label: 'James Bond', titles: [
+        'Dr No', 'From Russia with Love', 'Goldfinger', 'Thunderball', 'You Only Live Twice',
+        'On Her Majestys Secret Service', 'Diamonds Are Forever', 'Live and Let Die',
+        'The Man with the Golden Gun', 'The Spy Who Loved Me', 'Moonraker', 'For Your Eyes Only',
+        'Octopussy', 'Never Say Never Again', 'A View to a Kill', 'The Living Daylights',
+        'Licence to Kill', 'License to Kill', 'GoldenEye', 'Tomorrow Never Dies',
+        'The World Is Not Enough', 'Die Another Day', 'Casino Royale', 'Quantum of Solace',
+        'Skyfall', 'Spectre', 'No Time to Die' ] },
+    { label: 'Bourne', titles: [
+        'The Bourne Identity', 'The Bourne Supremacy', 'The Bourne Ultimatum',
+        'The Bourne Legacy', 'Jason Bourne' ] },
+];
+
+function normTitle(s) {
+    return (s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+// Prepared once: normalized title -> { key, label, order }
+const CUSTOM_LOOKUP = (() => {
+    const list = [];
+    for (const f of CUSTOM_FRANCHISES) {
+        f.titles.forEach((t, idx) => {
+            const n = normTitle(t).replace(/^(the|a|an) /, '');
+            list.push({ n, key: normTitle(f.label), label: f.label, order: idx + 1 });
+        });
+    }
+    return list;
+})();
+
+function customFranchise(name) {
+    let n = normTitle(name).replace(/^(007|james bond) /, '').replace(/^(the|a|an) /, '');
+    for (const e of CUSTOM_LOOKUP) {
+        if (n === e.n || (e.n.includes(' ') && n.startsWith(e.n + ' '))) return e;
+    }
+    return null;
+}
+
+function franchiseInfo(name) {
+    const custom = customFranchise(name);
+    if (custom) {
+        return { full: normTitle(name), first: '', two: '', part: custom.order, custom };
+    }
+    let s = (name || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+    s = s.replace(/^(the|a|an) /, '');
+    const words = s.split(' ').filter(Boolean);
+    let part = 1, cut = words.length;
+    for (let i = 1; i < words.length; i++) {
+        const w = words[i];
+        if (/^\d{1,2}$/.test(w))            { part = +w;            cut = i; break; }
+        if (ROMAN_PARTS[w])                  { part = ROMAN_PARTS[w]; cut = i; break; }
+        if (w === 'part' && /^\d{1,2}$/.test(words[i + 1] || '')) { part = +words[i + 1]; cut = i; break; }
+    }
+    const base = words.slice(0, cut);
+    return {
+        full: words.join(' '),
+        first: base[0] || '',
+        two: base.slice(0, 2).join(' '),
+        part
+    };
+}
+
+function titleCase(s) {
+    return s.replace(/\b[a-z]/g, c => c.toUpperCase());
+}
+
+// Returns { ordered: [videos...], groups: Map(video -> {key,label,size}) }
+function organizeMovies(videos) {
+    const infos = new Map(videos.map(v => [v, franchiseInfo(v.name)]));
+    const twoCount = {}, firstCount = {};
+    for (const i of infos.values()) {
+        if (i.custom) continue;
+        twoCount[i.two]     = (twoCount[i.two]     || 0) + 1;
+        firstCount[i.first] = (firstCount[i.first] || 0) + 1;
+    }
+
+    // Root titles: a movie whose full title is the start of another movie's title
+    // ("The Matrix" -> "The Matrix Reloaded", "Rocky" -> "Rocky II") is that series' root.
+    const fulls = [...new Set([...infos.values()].filter(i => !i.custom).map(i => i.full))].filter(f => f.length >= 4);
+    const rootFor = i => {
+        const roots = fulls.filter(f => f !== i.full && i.full.startsWith(f + ' '));
+        return roots.sort((a, b) => a.length - b.length)[0] || null;   // shortest root wins
+    };
+    const rootsUsed = new Set();
+    for (const i of infos.values()) { if (i.custom) continue; i.root = rootFor(i); if (i.root) rootsUsed.add(i.root); }
+
+    const groups = new Map();
+    const sizes  = {};
+    for (const [v, i] of infos) {
+        let key, label = null;
+        if (i.custom) {
+            key = i.custom.key; label = i.custom.label;
+        } else if (i.root) {
+            key = i.root; label = titleCase(i.root);
+        } else if (rootsUsed.has(i.full)) {
+            key = i.full; label = titleCase(i.full);
+        } else if (twoCount[i.two] >= 2) {
+            key = i.two; label = titleCase(i.two);
+        } else if (i.first.length >= 8 && !SINGLE_WORD_SKIP.has(i.first) && firstCount[i.first] >= 2) {
+            key = i.first; label = titleCase(i.first);
+        } else {
+            key = i.full;                       // stands alone
+        }
+        sizes[key] = (sizes[key] || 0) + 1;
+        groups.set(v, { key, label });
+    }
+    for (const g of groups.values()) g.size = sizes[g.key];
+
+    const yearOf = v => parseInt(v.year || v.fileYear || '', 10) || 9999;
+    const ordered = [...videos].sort((a, b) => {
+        const ga = groups.get(a), gb = groups.get(b);
+        const aGrouped = ga.size >= 2, bGrouped = gb.size >= 2;
+        if (aGrouped !== bGrouped) return aGrouped ? -1 : 1;   // franchises first, singles after
+        if (ga.key !== gb.key) return ga.key.localeCompare(gb.key, undefined, { numeric: true });
+        return infos.get(a).part - infos.get(b).part
+            || yearOf(a) - yearOf(b)
+            || a.name.localeCompare(b.name, undefined, { numeric: true });
+    });
+    return { ordered, groups };
+}
+
 // ===================== RENDER LAYOUT HANDLERS =====================
 function render() {
     const isSettings = state.currentView === 'settings';
@@ -470,11 +601,14 @@ function render() {
     mediaGrid.innerHTML = '';
     let items = [];
 
+    // Movies are auto-arranged by franchise and part number
+    const movieOrg = organizeMovies(state.allMedia.videos);
+
     if (state.currentView === 'home') {
-        items = [...state.allMedia.videos, ...state.allMedia.audio];
+        items = [...movieOrg.ordered, ...state.allMedia.audio];
         viewTitle.innerText = 'Library';
     } else if (state.currentView === 'movies') {
-        items = state.allMedia.videos;
+        items = movieOrg.ordered;
         viewTitle.innerText = 'Movies';
     } else if (state.currentView === 'music') {
         items = state.allMedia.audio;
@@ -497,7 +631,38 @@ function render() {
 
     // currentPlaylist is now set on card click based on item type — do not overwrite here
 
+    const addHeader = text => {
+        const head = document.createElement('div');
+        head.className = 'franchise-header';
+        head.textContent = text;
+        mediaGrid.appendChild(head);
+    };
+    const isGrouped = v => { const g = movieOrg.groups.get(v); return !!g && g.size >= 2; };
+    const standaloneCount = items.filter(i => i.type === 'video' && !isGrouped(i)).length;
+
+    let lastGroupKey = null, anyFranchiseShown = false, otherShown = false, musicShown = false, anyVideoShown = false;
     items.forEach((item, idx) => {
+        if (item.type === 'video') {
+            const g = movieOrg.groups.get(item);
+            if (isGrouped(item)) {
+                // Franchise heading, once above each group of 2+ related movies
+                if (g.key !== lastGroupKey) addHeader(`${g.label} · ${g.size} movies`);
+                lastGroupKey = g.key;
+                anyFranchiseShown = true;
+            } else {
+                // Standalone movies get their own heading so they don't blend into a franchise row
+                if (anyFranchiseShown && !otherShown) {
+                    addHeader(`Other Movies · ${standaloneCount}`);
+                    otherShown = true;
+                }
+                lastGroupKey = null;
+            }
+            anyVideoShown = true;
+        } else if (item.type === 'audio' && state.currentView === 'home' && anyVideoShown && !musicShown) {
+            addHeader('Music');
+            musicShown = true;
+        }
+
         const card = document.createElement('div');
         card.className = 'card';
 
@@ -1401,26 +1566,65 @@ function parseMovieName(filename) {
 }
 
 // Finds the best OMDB match for a title (+ optional year).
-// Returns the full OMDB record, or null if nothing matched.
+// Returns the full OMDB record, or null if nothing TRUSTWORTHY matched.
+// A wrong poster is worse than no poster, so every candidate is checked
+// against the requested title (and year, when the filename had one).
 async function lookupOmdb(title, year, apiKey) {
     const base = `https://www.omdbapi.com/?apikey=${apiKey}`;
-    const get  = async q => (await fetch(`${base}&${q}`)).json();
+    const get  = async q => {
+        const d = await (await fetch(`${base}&${q}`)).json();
+        // Daily quota hit or bad key: stop the whole sync, don't treat as "no match"
+        if (d && d.Response === 'False' && /limit|invalid api key/i.test(d.Error || '')) {
+            const err = new Error(d.Error);
+            err.omdbFatal = true;
+            throw err;
+        }
+        return d;
+    };
     const enc  = encodeURIComponent(title);
-    const norm = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
-    // 1. Exact title lookup (adds the year only if the filename had one)
+    const norm   = s => (s || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
+    const noThe  = s => s.replace(/^the/, '');
+    const tokens = s => new Set((s || '').toLowerCase().replace(/&/g, ' and ').split(/[^a-z0-9]+/).filter(Boolean));
+    const similarity = (a, b) => {
+        const A = tokens(a), B = tokens(b);
+        if (!A.size || !B.size) return 0;
+        let hit = 0; A.forEach(t => { if (B.has(t)) hit++; });
+        return hit / (A.size + B.size - hit);
+    };
+    const wantYear = year ? parseInt(year, 10) : 0;
+    const yearOk   = y => !wantYear || Math.abs((parseInt(String(y || '').slice(0, 4), 10) || 0) - wantYear) <= 1;
+    const isExact  = t => { const n = norm(t), w = norm(title); return n === w || noThe(n) === noThe(w); };
+
+    // 1. Exact title lookup. Accept only if it really is the movie we asked for.
     const first = await get(`t=${enc}${year ? `&y=${year}` : ''}&type=movie`);
-    if (first.Response === 'True') return first;
+    if (first.Response === 'True' && yearOk(first.Year) &&
+        (isExact(first.Title) || similarity(first.Title, title) >= 0.8)) {
+        return first;
+    }
 
-    // 2. Search (with year, then without) and pick the best title match
+    // 2. Search (with year, then without), up to 2 pages each. Prefer an exact
+    //    title + year match, otherwise the closest title that passes the year check.
     const searches = [year && `s=${enc}&y=${year}&type=movie`, `s=${enc}&type=movie`].filter(Boolean);
     for (const q of searches) {
-        const d = await get(q);
-        if (d.Response === 'True' && d.Search && d.Search.length) {
-            const exact = d.Search.find(r => norm(r.Title) === norm(title));
-            // fetch full details by imdbID, which is always exact
-            return get(`i=${(exact || d.Search[0]).imdbID}`);
+        let candidates = [];
+        for (const page of [1, 2]) {
+            const d = await get(`${q}&page=${page}`);
+            if (d.Response !== 'True' || !d.Search || !d.Search.length) break;
+            candidates = candidates.concat(d.Search);
+            if (d.Search.length < 10) break;
         }
+        candidates = candidates.filter(r => yearOk(r.Year));
+        const exact = candidates.find(r => isExact(r.Title));
+        let pick = exact;
+        if (!pick) {
+            const ranked = candidates
+                .map(r => ({ r, score: similarity(r.Title, title) }))
+                .filter(x => x.score >= 0.6)
+                .sort((x, y) => y.score - x.score);
+            if (ranked.length) pick = ranked[0].r;
+        }
+        if (pick) return get(`i=${pick.imdbID}`);   // imdbID lookup is always exact
     }
     return null;
 }
@@ -1441,11 +1645,17 @@ async function fetchOmdbMetadata(apiKey, progressFill, progressLabel, progressWr
         return;
     }
 
-    let done = 0, fetched = 0, failed = 0;
+    let done = 0, fetched = 0, failed = 0, fatalError = null;
 
     for (const video of videos) {
         try {
-            const { title, year } = parseMovieName(video.name);
+            // The scanner already cleaned the name and captured the year from the
+            // filename (video.fileYear). Don't re-parse a clean name: it would
+            // mangle titles like "Blade Runner 2049". Old cached entries that
+            // predate fileYear still fall back to parseMovieName.
+            const { title, year } = ('fileYear' in video)
+                ? { title: video.name, year: video.fileYear }
+                : parseMovieName(video.name);
             const data = await lookupOmdb(title, year, apiKey);
 
             if (data) {
@@ -1455,8 +1665,17 @@ async function fetchOmdbMetadata(apiKey, progressFill, progressLabel, progressWr
                 video.rating = data.imdbRating || '';
                 video.plot   = data.Plot       || '';
                 fetched++;
-            } else { failed++; }
-        } catch (e) { failed++; }
+            } else {
+                // No trustworthy match: clear any earlier (possibly wrong) metadata
+                // instead of leaving a mismatched poster on the card.
+                video.poster = null;
+                video.year = video.genre = video.rating = video.plot = '';
+                failed++;
+            }
+        } catch (e) {
+            if (e && e.omdbFatal) { fatalError = e.message; break; }  // keep existing posters untouched
+            failed++;
+        }
 
         done++;
         if (progressFill)  progressFill.style.width = Math.round((done / videos.length) * 100) + '%';
@@ -1471,9 +1690,15 @@ async function fetchOmdbMetadata(apiKey, progressFill, progressLabel, progressWr
     }
 
     if (omdbStatus) {
-        omdbStatus.className = 'omdb-status success';
-        omdbStatus.innerText = `✓ Done — ${fetched} matched, ${failed} not found.`;
-        setTimeout(() => omdbStatus.classList.add('hidden'), 4000);
+        if (fatalError) {
+            omdbStatus.className = 'omdb-status error';
+            omdbStatus.innerText = `⚠ Stopped: ${fatalError} ${fetched} matched before stopping. Your existing posters were kept. Try again tomorrow if the daily limit was reached.`;
+            setTimeout(() => omdbStatus.classList.add('hidden'), 10000);
+        } else {
+            omdbStatus.className = 'omdb-status success';
+            omdbStatus.innerText = `✓ Done — ${fetched} matched, ${failed} not found.`;
+            setTimeout(() => omdbStatus.classList.add('hidden'), 4000);
+        }
     }
 
     saveMediaCache();

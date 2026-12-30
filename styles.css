@@ -1187,6 +1187,44 @@ body.bg-custom-image::before {
     color: var(--text-muted);
 }
 
+/* OMDB file-naming guide (Settings) */
+.naming-guide {
+    margin-top: 1.2rem;
+    padding: 14px 18px;
+    border: 1px dashed var(--glass-border);
+    border-radius: 12px;
+    background: var(--glass);
+    font-size: 0.82rem;
+    line-height: 1.6;
+    color: var(--text-muted);
+}
+.naming-guide-title {
+    font-weight: 700;
+    color: var(--text-main);
+    margin-bottom: 6px;
+}
+.naming-guide-format {
+    color: var(--accent);
+    font-weight: 600;
+}
+.naming-guide-examples {
+    margin: 4px 0 8px;
+}
+.naming-guide ul {
+    margin: 0;
+    padding-left: 18px;
+}
+.naming-guide li {
+    margin-bottom: 2px;
+}
+.naming-guide b {
+    color: var(--text-main);
+    font-weight: 600;
+}
+.naming-guide-foot {
+    margin-top: 8px;
+}
+
 /* Card Poster (OMDB image) */
 .card-poster {
     width: 100%;
@@ -1194,6 +1232,26 @@ body.bg-custom-image::before {
     object-fit: cover;
     border-radius: 10px;
     display: block;
+}
+
+/* Franchise heading above grouped sequels */
+.franchise-header {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 10px 0 -8px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: var(--accent);
+}
+.franchise-header::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--glass-border);
 }
 
 .card-emoji {
